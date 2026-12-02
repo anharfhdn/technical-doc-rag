@@ -1,0 +1,12 @@
+services:
+  app:
+    build: .
+    ports: ["8000:8000"]
+    volumes:
+      - ./backend/data:/app/data
+    environment:
+      MODEL_CACHE_DIR: /app/model_cache
+      FASTEMBED_CACHE_PATH: /app/model_cache/fastembed
+      HF_HOME: /app/model_cache/hf
+      FLASHRANK_CACHE_PATH: /app/model_cache/flashrank
+    restart: unless-stopped

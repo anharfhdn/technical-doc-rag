@@ -1,0 +1,35 @@
+# --- Python ---
+__pycache__/
+*.py[cod]
+*.egg-info/
+.pytest_cache/
+.venv/
+venv/
+
+# --- Node / Frontend ---
+node_modules/
+frontend/dist/
+*.tsbuildinfo
+
+# --- Runtime data (SQLite DB, uploads, vectordb) ---
+backend/data/
+
+# --- Model / embedding caches ---
+.cache/
+backend/.cache/
+
+# --- Secrets / local config ---
+.env
+.env.*
+!.env.example
+
+# --- IDEs ---
+.idea/
+.vscode/
+
+# --- OS ---
+.DS_Store
+Thumbs.db
+
+# --- Logs ---
+*.log
