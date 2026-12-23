@@ -321,6 +321,7 @@ server {
 | **Frontend** | Bun, Vite, Vue 3, TypeScript |
 | **Styling** | Tailwind CSS v3.4, Inter font, JetBrains Mono |
 | **Deployment** | Docker (single image), Docker Compose |
+| **License** | [MIT](LICENSE) |
 
 ---
 
@@ -329,3 +330,4 @@ server {
 - **Docstrings** — one line only, and only where behavior isn't obvious from the signature (contracts, security invariants, edge cases). Never restate the function name.
 - **Comments** — don't narrate what the code does; use them only for *why* (precedence rules, stale-state invalidation, circular-import workarounds).
 - **Commits** — [Conventional Commits](https://www.conventionalcommits.org/): `feat:`, `fix:`, `docs:`, `style:`, `chore:`, with an optional scope (`feat: list models from provider base URL`).
+- **Tests** — backend: `cd backend && python -m pytest` (deps in `requirements-dev.txt`); CI runs the suite and `bun run build` on every push/PR to `master`.
