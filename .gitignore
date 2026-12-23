@@ -22,10 +22,19 @@ backend/.cache/
 .env
 .env.*
 !.env.example
+backend/data/.credential_key
 
-# --- IDEs ---
+# --- Python tooling caches ---
+.ruff_cache/
+.mypy_cache/
+.python-version
+
+# --- Editors / agents ---
 .idea/
 .vscode/
+.claude/
+.opencode/
+*.swp
 
 # --- OS ---
 .DS_Store
