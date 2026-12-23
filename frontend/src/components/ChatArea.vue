@@ -9,7 +9,7 @@ import {
   type ChatStreamHandle,
 } from "../services/api";
 import type {
-  ByokConfig,
+  Credential,
   DocumentItem,
   Project,
   StoredMessage,
@@ -29,7 +29,7 @@ const props = defineProps<{
   project: Project | null;
   documents: DocumentItem[];
   selectedFilenames: string[];
-  byok: ByokConfig;
+  activeCredential: Credential | null;
 }>();
 
 const messages = ref<UiMessage[]>([]);
@@ -70,8 +70,8 @@ const disabledReason = computed<string | null>(() => {
   if (selectedCount.value === 0) {
     return "Select at least one manual in the sidebar to query.";
   }
-  if (!props.byok.apiKey.trim()) {
-    return "Enter your BYOK API key in the sidebar settings.";
+  if (!props.activeCredential) {
+    return "Save an API credential in the sidebar settings.";
   }
   return null;
 });
@@ -226,7 +226,7 @@ async function sendMessageText(rawText: string) {
       role: "assistant",
       content: "",
       sources: [],
-      model: props.byok.model.trim() || null,
+      model: props.activeCredential?.model || null,
       created_at: new Date().toISOString(),
     };
     messages.value.push(placeholder);
@@ -243,8 +243,8 @@ async function sendMessageText(rawText: string) {
     {
       message: text,
       selected_filenames: selectedReadyFilenames.value,
+      credential_id: props.activeCredential?.id ?? null,
     },
-    props.byok,
     (event) => {
       if (props.project?.id !== targetProjectId) {
         return;
@@ -354,10 +354,10 @@ function retryMessage(msg: UiMessage) {
             scope:{{ selectedCount }}/{{ readyCount }}
           </span>
           <span
-            v-if="byok.model.trim()"
+            v-if="activeCredential?.model"
             class="font-mono text-xs px-1.5 py-0.5 rounded border border-border bg-surface text-ink-secondary"
           >
-            {{ byok.model.trim() }}
+            {{ activeCredential.model }}
           </span>
         </div>
       </div>

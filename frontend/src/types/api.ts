@@ -20,11 +20,27 @@ export interface DocumentItem {
 
 export type ProviderPreset = "openrouter" | "deepseek" | "openai" | "custom";
 
-export interface ByokConfig {
+/** A provider profile stored server-side in SQLite (API key is masked). */
+export interface Credential {
+  id: string;
+  name: string;
   preset: ProviderPreset;
-  baseUrl: string;
-  apiKey: string;
+  base_url: string | null;
   model: string;
+  api_key_masked: string;
+  is_default: boolean;
+  created_at: string;
+  updated_at: string;
+}
+
+/** Payload for creating/updating a credential (api_key "" on update = keep). */
+export interface CredentialInput {
+  name: string;
+  preset: ProviderPreset;
+  api_key: string;
+  base_url: string;
+  model: string;
+  is_default?: boolean;
 }
 
 export interface StoredSource {
@@ -54,6 +70,7 @@ export interface ClearMessagesResponse {
 export interface ChatStreamBody {
   message: string;
   selected_filenames: string[] | null;
+  credential_id?: string | null;
 }
 
 export type SseEvent =

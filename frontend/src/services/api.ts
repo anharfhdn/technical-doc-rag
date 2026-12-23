@@ -1,7 +1,8 @@
 import type {
-  ByokConfig,
   ChatStreamBody,
   ClearMessagesResponse,
+  Credential,
+  CredentialInput,
   DocumentItem,
   ListMessagesResponse,
   Project,
@@ -120,6 +121,93 @@ export async function clearMessages(
   return parseJsonResponse<ClearMessagesResponse>(res);
 }
 
+// --- Credentials (server-side provider profiles) ---
+
+interface CredentialsResponse {
+  credentials: Credential[];
+}
+
+export async function listCredentials(): Promise<Credential[]> {
+  const res = await fetch("/api/credentials");
+  const data = await parseJsonResponse<CredentialsResponse>(res);
+  return data.credentials;
+}
+
+export async function createCredential(
+  input: CredentialInput
+): Promise<Credential[]> {
+  const res = await fetch("/api/credentials", {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify(input),
+  });
+  const data = await parseJsonResponse<CredentialsResponse>(res);
+  return data.credentials;
+}
+
+export async function updateCredential(
+  credentialId: string,
+  input: Partial<CredentialInput>
+): Promise<Credential[]> {
+  const res = await fetch(
+    `/api/credentials/${encodeURIComponent(credentialId)}`,
+    {
+      method: "PUT",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify(input),
+    }
+  );
+  const data = await parseJsonResponse<CredentialsResponse>(res);
+  return data.credentials;
+}
+
+export async function deleteCredential(
+  credentialId: string
+): Promise<Credential[]> {
+  const res = await fetch(
+    `/api/credentials/${encodeURIComponent(credentialId)}`,
+    { method: "DELETE" }
+  );
+  const data = await parseJsonResponse<CredentialsResponse>(res);
+  return data.credentials;
+}
+
+export async function setDefaultCredential(
+  credentialId: string
+): Promise<Credential[]> {
+  const res = await fetch(
+    `/api/credentials/${encodeURIComponent(credentialId)}/default`,
+    { method: "POST" }
+  );
+  const data = await parseJsonResponse<CredentialsResponse>(res);
+  return data.credentials;
+}
+
+/** Model catalogue for a saved credential (uses its stored key + base URL). */
+export async function fetchCredentialModels(
+  credentialId: string
+): Promise<string[]> {
+  const res = await fetch(
+    `/api/credentials/${encodeURIComponent(credentialId)}/models`
+  );
+  const data = await parseJsonResponse<{ models: string[] }>(res);
+  return data.models;
+}
+
+/** Model catalogue for an unsaved base URL + API key (form preview). */
+export async function previewModels(input: {
+  baseUrl: string;
+  apiKey: string;
+}): Promise<string[]> {
+  const res = await fetch("/api/credentials/models/preview", {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ base_url: input.baseUrl, api_key: input.apiKey }),
+  });
+  const data = await parseJsonResponse<{ models: string[] }>(res);
+  return data.models;
+}
+
 export interface ChatStreamHandle extends AsyncIterable<SseEvent> {
   controller: AbortController;
   abort: () => void;
@@ -144,11 +232,18 @@ function extractEventsFromBlock(rawBlock: string): SseEvent[] {
   return [JSON.parse(jsonPayload) as SseEvent];
 }
 
+export interface ChatStreamOptions {
+  /** One-off overrides sent as headers; they win over saved credentials. */
+  overrideApiKey?: string;
+  overrideBaseUrl?: string;
+  overrideModel?: string;
+}
+
 export function streamChat(
   projectId: string,
   body: ChatStreamBody,
-  byok: ByokConfig,
-  onEvent?: (event: SseEvent) => void
+  onEvent?: (event: SseEvent) => void,
+  options?: ChatStreamOptions
 ): ChatStreamHandle {
   const controller = new AbortController();
   const queue: SseEvent[] = [];
@@ -182,11 +277,15 @@ export function streamChat(
     try {
       const headers: Record<string, string> = {
         "Content-Type": "application/json",
-        "X-API-Key": byok.apiKey.trim(),
-        "X-Model-Name": byok.model.trim(),
       };
-      if (byok.baseUrl.trim()) {
-        headers["X-Base-URL"] = byok.baseUrl.trim();
+      if (options?.overrideApiKey?.trim()) {
+        headers["X-API-Key"] = options.overrideApiKey.trim();
+      }
+      if (options?.overrideBaseUrl?.trim()) {
+        headers["X-Base-URL"] = options.overrideBaseUrl.trim();
+      }
+      if (options?.overrideModel?.trim()) {
+        headers["X-Model-Name"] = options.overrideModel.trim();
       }
 
       const res = await fetch(

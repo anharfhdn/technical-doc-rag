@@ -17,13 +17,13 @@ from pydantic import BaseModel, Field
 from app import config, database, ingest
 from app.graph.workflow import rag_graph
 from app.llm_factory import build_llm
+from app.model_catalog import fetch_models
 
 logger = logging.getLogger(__name__)
 
 
 @asynccontextmanager
 async def lifespan(app: FastAPI) -> AsyncIterator[None]:
-    """Initialize data directories and SQLite schema on startup."""
     config.ensure_data_dirs()
     await database.init_db()
     yield
@@ -40,9 +40,36 @@ class CreateProjectRequest(BaseModel):
     description: str | None = Field(default=None, max_length=1000)
 
 
+PRESET_PATTERN = "^(openrouter|deepseek|openai|custom)$"
+
+
+class CreateCredentialRequest(BaseModel):
+    name: str = Field(..., min_length=1, max_length=100)
+    preset: str = Field(..., pattern=PRESET_PATTERN)
+    api_key: str = Field(..., min_length=1, max_length=2000)
+    base_url: str | None = Field(default=None, max_length=500)
+    model: str = Field(default="", max_length=200)
+    is_default: bool = False
+
+
+class UpdateCredentialRequest(BaseModel):
+    name: str | None = Field(default=None, min_length=1, max_length=100)
+    preset: str | None = Field(default=None, pattern=PRESET_PATTERN)
+    api_key: str | None = Field(default=None, max_length=2000)
+    base_url: str | None = Field(default=None, max_length=500)
+    model: str | None = Field(default=None, max_length=200)
+    is_default: bool | None = None
+
+
+class ModelPreviewRequest(BaseModel):
+    base_url: str | None = Field(default=None, max_length=500)
+    api_key: str = Field(..., min_length=1, max_length=2000)
+
+
 class ChatStreamRequest(BaseModel):
     message: str = Field(..., min_length=1)
     selected_filenames: list[str] | None = None
+    credential_id: str | None = None
 
 
 # --- Streaming <think>...</think> stripper ---
@@ -103,7 +130,6 @@ class ThinkTagFilter:
         return "".join(output)
 
     def flush(self) -> str:
-        """Flush remaining buffered text at the end of the stream."""
         if self._in_think:
             self._buffer = ""
             return ""
@@ -256,6 +282,91 @@ async def delete_messages(project_id: str) -> dict[str, int]:
     return {"deleted": deleted}
 
 
+# --- Credentials (provider profiles with encrypted API keys) ---
+
+
+@app.get("/api/credentials")
+async def get_credentials() -> dict[str, list[dict[str, Any]]]:
+    return {"credentials": await database.list_credentials()}
+
+
+@app.post("/api/credentials", status_code=201)
+async def create_credentials(body: CreateCredentialRequest) -> dict[str, list[dict[str, Any]]]:
+    try:
+        await database.create_credential(
+            name=body.name.strip(),
+            preset=body.preset,
+            api_key=body.api_key.strip(),
+            base_url=body.base_url.strip() if body.base_url else None,
+            model=body.model.strip(),
+            is_default=body.is_default,
+        )
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc))
+    return {"credentials": await database.list_credentials()}
+
+
+@app.put("/api/credentials/{credential_id}")
+async def update_credentials(
+    credential_id: str, body: UpdateCredentialRequest
+) -> dict[str, list[dict[str, Any]]]:
+    try:
+        updated = await database.update_credential(
+            credential_id,
+            name=body.name.strip() if body.name else None,
+            preset=body.preset,
+            api_key=body.api_key.strip() if body.api_key else None,
+            base_url=body.base_url.strip() if body.base_url is not None else None,
+            model=body.model.strip() if body.model is not None else None,
+            is_default=body.is_default,
+        )
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc))
+    if updated is None:
+        raise HTTPException(status_code=404, detail="Credential not found.")
+    return {"credentials": await database.list_credentials()}
+
+
+@app.delete("/api/credentials/{credential_id}")
+async def remove_credentials(credential_id: str) -> dict[str, list[dict[str, Any]]]:
+    if not await database.delete_credential(credential_id):
+        raise HTTPException(status_code=404, detail="Credential not found.")
+    return {"credentials": await database.list_credentials()}
+
+
+@app.post("/api/credentials/{credential_id}/default")
+async def make_default_credential(credential_id: str) -> dict[str, list[dict[str, Any]]]:
+    if await database.set_default_credential(credential_id) is None:
+        raise HTTPException(status_code=404, detail="Credential not found.")
+    return {"credentials": await database.list_credentials()}
+
+
+@app.get("/api/credentials/{credential_id}/models")
+async def get_credential_models(credential_id: str) -> dict[str, list[str]]:
+    """List models available to a saved credential (stored key + base URL)."""
+    try:
+        credential = await database.resolve_credential(credential_id)
+    except ValueError as exc:
+        raise HTTPException(status_code=500, detail=str(exc))
+    if credential is None:
+        raise HTTPException(status_code=404, detail="Credential not found.")
+    try:
+        models = await fetch_models(credential["base_url"], credential["api_key"])
+    except ValueError as exc:
+        raise HTTPException(status_code=502, detail=str(exc))
+    return {"models": models}
+
+
+@app.post("/api/credentials/models/preview")
+async def preview_models(body: ModelPreviewRequest) -> dict[str, list[str]]:
+    """List models for an unsaved base URL + API key (form preview)."""
+    try:
+        models = await fetch_models(body.base_url, body.api_key)
+    except ValueError as exc:
+        raise HTTPException(status_code=502, detail=str(exc))
+    return {"models": models}
+
+
 @app.post("/api/projects/{project_id}/chat/stream")
 async def chat_stream(
     project_id: str,
@@ -271,13 +382,12 @@ async def chat_stream(
     if not user_text:
         raise HTTPException(status_code=400, detail="Message cannot be empty.")
 
-    api_key = x_api_key.strip()
-    base_url = x_base_url.strip() if x_base_url else None
-    model_name = x_model_name.strip() or "gpt-4o-mini"
+    header_api_key = x_api_key.strip()
+    header_base_url = x_base_url.strip() if x_base_url else None
+    header_model = x_model_name.strip()
     selected_filenames = body.selected_filenames
 
     async def event_generator() -> AsyncIterator[str]:
-        # 1. Persist user message immediately and emit its ID.
         user_msg = await database.insert_message(
             project_id=project_id,
             role="user",
@@ -285,16 +395,33 @@ async def chat_stream(
         )
         yield _sse_line({"type": "meta", "user_message_id": user_msg["id"]})
 
+        # X-API-Key header wins, then body.credential_id, then the default profile.
+        api_key = header_api_key
+        base_url = header_base_url
+        model_name = header_model
         if not api_key:
-            yield _sse_line({"type": "error", "message": "Missing X-API-Key header."})
-            return
+            try:
+                credential = await database.resolve_credential(body.credential_id)
+            except ValueError as exc:
+                yield _sse_line({"type": "error", "message": str(exc)})
+                return
+            if credential is None:
+                message = (
+                    "Saved credential not found."
+                    if body.credential_id
+                    else "No credential configured. Save one in the sidebar settings."
+                )
+                yield _sse_line({"type": "error", "message": message})
+                return
+            api_key = credential["api_key"]
+            base_url = base_url or credential["base_url"]
+            model_name = model_name or credential["model"]
+        model_name = model_name or "gpt-4o-mini"
 
-        # 2. Initial status event.
         yield _sse_line(
             {"type": "status", "message": "Searching & reranking project manuals..."}
         )
 
-        # 3. Load last 8 prior messages excluding the newly inserted user message.
         history = await database.load_recent_history(
             project_id=project_id,
             exclude_message_id=user_msg["id"],

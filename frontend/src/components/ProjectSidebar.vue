@@ -7,7 +7,7 @@ import {
   listDocuments,
   uploadDocuments,
 } from "../services/api";
-import type { ByokConfig, DocumentItem, Project } from "../types/api";
+import type { Credential, DocumentItem, Project } from "../types/api";
 import ByokSettings from "./ByokSettings.vue";
 
 const props = defineProps<{
@@ -15,7 +15,7 @@ const props = defineProps<{
   activeProjectId: string | null;
   documents: DocumentItem[];
   selectedFilenames: string[];
-  byok: ByokConfig;
+  credentials: Credential[];
 }>();
 
 const emit = defineEmits<{
@@ -23,7 +23,7 @@ const emit = defineEmits<{
   (e: "projectsUpdated", projects: Project[]): void;
   (e: "documentsUpdated", documents: DocumentItem[]): void;
   (e: "update:selectedFilenames", filenames: string[]): void;
-  (e: "update:byok", value: ByokConfig): void;
+  (e: "credentialsUpdated", credentials: Credential[]): void;
 }>();
 
 const showNewProjectModal = ref(false);
@@ -448,10 +448,10 @@ async function handleDeleteDoc(doc: DocumentItem) {
       </ul>
     </div>
 
-    <!-- Embedded BYOK Settings -->
+    <!-- Embedded credential settings -->
     <ByokSettings
-      :model-value="byok"
-      @update:model-value="emit('update:byok', $event)"
+      :credentials="credentials"
+      @credentials-updated="emit('credentialsUpdated', $event)"
     />
 
     <!-- New Project Modal -->

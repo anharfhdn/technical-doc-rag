@@ -9,4 +9,7 @@ services:
       FASTEMBED_CACHE_PATH: /app/model_cache/fastembed
       HF_HOME: /app/model_cache/hf
       FLASHRANK_CACHE_PATH: /app/model_cache/flashrank
+      # Optional: Fernet key for encrypting stored API keys.
+      # If unset, one is generated at backend/data/.credential_key on first use.
+      # CREDENTIALS_SECRET: replace-with-a-fernet-key
     restart: unless-stopped

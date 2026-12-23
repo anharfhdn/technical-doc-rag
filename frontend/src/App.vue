@@ -2,36 +2,28 @@
 import { computed, onMounted, ref, watch } from "vue";
 import ChatArea from "./components/ChatArea.vue";
 import ProjectSidebar from "./components/ProjectSidebar.vue";
-import { listDocuments, listProjects } from "./services/api";
-import type { ByokConfig, DocumentItem, Project } from "./types/api";
+import {
+  createCredential,
+  listCredentials,
+  listDocuments,
+  listProjects,
+} from "./services/api";
+import type { Credential, DocumentItem, Project, ProviderPreset } from "./types/api";
 
-const BYOK_STORAGE_KEY = "manual_rag_byok_v1";
+const LEGACY_BYOK_STORAGE_KEY = "manual_rag_byok_v1";
 const PROJECT_STORAGE_KEY = "manual_rag_active_project_v1";
 
-function loadByok(): ByokConfig {
-  try {
-    const raw = localStorage.getItem(BYOK_STORAGE_KEY);
-    if (raw) {
-      const parsed = JSON.parse(raw) as Partial<ByokConfig>;
-      return {
-        preset: parsed.preset || "deepseek",
-        baseUrl: parsed.baseUrl ?? "https://api.deepseek.com",
-        apiKey: parsed.apiKey ?? "",
-        model: parsed.model ?? "deepseek-chat",
-      };
-    }
-  } catch {
-    // ignore storage errors
-  }
-  return {
-    preset: "deepseek",
-    baseUrl: "https://api.deepseek.com",
-    apiKey: "",
-    model: "deepseek-chat",
-  };
-}
+const LEGACY_PRESET_NAMES: Record<string, string> = {
+  openrouter: "OpenRouter",
+  deepseek: "DeepSeek",
+  openai: "OpenAI",
+  custom: "Custom provider",
+};
 
-const byok = ref<ByokConfig>(loadByok());
+const credentials = ref<Credential[]>([]);
+const activeCredential = computed(
+  () => credentials.value.find((c) => c.is_default) ?? null
+);
 const projects = ref<Project[]>([]);
 const activeProjectId = ref<string | null>(
   localStorage.getItem(PROJECT_STORAGE_KEY)
@@ -57,18 +49,6 @@ const currentSelectedFilenames = computed<string[]>({
     };
   },
 });
-
-watch(
-  byok,
-  (val) => {
-    try {
-      localStorage.setItem(BYOK_STORAGE_KEY, JSON.stringify(val));
-    } catch {
-      // ignore
-    }
-  },
-  { deep: true }
-);
 
 watch(activeProjectId, (val) => {
   try {
@@ -141,7 +121,48 @@ function onDocumentsUpdated(docs: DocumentItem[]) {
   }
 }
 
+async function fetchCredentials() {
+  try {
+    credentials.value = await listCredentials();
+    await migrateLegacyByok();
+  } catch {
+    // backend may still be starting
+  }
+}
+
+async function migrateLegacyByok() {
+  try {
+    const raw = localStorage.getItem(LEGACY_BYOK_STORAGE_KEY);
+    if (!raw) return;
+    localStorage.removeItem(LEGACY_BYOK_STORAGE_KEY);
+    if (credentials.value.length > 0) return;
+
+    const parsed = JSON.parse(raw) as {
+      preset?: string;
+      baseUrl?: string;
+      apiKey?: string;
+      model?: string;
+    };
+    const apiKey = parsed.apiKey?.trim();
+    if (!apiKey) return;
+
+    const preset = (parsed.preset ?? "deepseek") as ProviderPreset;
+    await createCredential({
+      name: LEGACY_PRESET_NAMES[preset] ?? "Imported key",
+      preset,
+      api_key: apiKey,
+      base_url: parsed.baseUrl ?? "",
+      model: parsed.model ?? "",
+      is_default: true,
+    });
+    credentials.value = await listCredentials();
+  } catch {
+    // best-effort migration; the key can always be re-entered
+  }
+}
+
 onMounted(async () => {
+  void fetchCredentials();
   try {
     const loaded = await listProjects();
     projects.value = loaded;
@@ -164,19 +185,19 @@ onMounted(async () => {
       :active-project-id="activeProjectId"
       :documents="documents"
       :selected-filenames="currentSelectedFilenames"
-      :byok="byok"
+      :credentials="credentials"
       @select-project="activeProjectId = $event"
       @projects-updated="projects = $event"
       @documents-updated="onDocumentsUpdated"
       @update:selected-filenames="currentSelectedFilenames = $event"
-      @update:byok="byok = $event"
+      @credentials-updated="credentials = $event"
     />
 
     <ChatArea
       :project="activeProject"
       :documents="documents"
       :selected-filenames="currentSelectedFilenames"
-      :byok="byok"
+      :active-credential="activeCredential"
     />
   </div>
 </template>
