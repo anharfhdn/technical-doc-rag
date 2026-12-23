@@ -10,7 +10,7 @@
 A single-tenant, internal RAG (Retrieval-Augmented Generation) web app designed for teams that need to ask natural-language questions against a collection of technical manuals, datasheets, SOPs, or project docs — without sending those documents to a third-party service permanently.
 
 **Key characteristics:**
-- 🔑 **BYOK** — your API key (OpenAI, DeepSeek, Gemini-compatible, any OpenAI-compat endpoint) stays in your browser and is sent only per-request, never stored server-side.
+- 🔑 **BYOK** — your API key (OpenAI, DeepSeek, Gemini-compatible, any OpenAI-compat endpoint) is stored server-side in SQLite, **Fernet-encrypted at rest**, and never logged. Save provider profiles once instead of re-entering keys.
 - 📂 **Project-scoped** — each project has its own isolated document store, vector index, and chat history.
 - 🧠 **Accurate** — parent-child chunking, hybrid BM25 + dense retrieval, multilingual reranking, and LangGraph-orchestrated CRAG (Corrective RAG) to minimise hallucinations.
 - 🌐 **Multilingual** — `intfloat/multilingual-e5-small` embeddings and `ms-marco-MultiBERT-L-12` reranker handle mixed-language documents and queries.
@@ -23,7 +23,7 @@ A single-tenant, internal RAG (Retrieval-Augmented Generation) web app designed 
 ```mermaid
 flowchart LR
     subgraph Browser
-        UI["Vue 3 SPA\n(BYOK settings, project sidebar, chat)"]
+        UI["Vue 3 SPA\n(credential manager, project sidebar, chat)"]
     end
 
     subgraph Docker["Docker container · port 8000"]
@@ -40,7 +40,7 @@ flowchart LR
         end
 
         subgraph Storage["Storage (./backend/data  →  /app/data)"]
-            SQLite[("aiosqlite\napp.db\n(projects, messages)")]
+            SQLite[("aiosqlite\napp.db\n(projects, documents,\ncredentials, messages)")]
             Chroma[("ChromaDB\nvectordb/\n(embeddings)")]
             BM25["BM25 index\n(in-memory per project)"]
             Uploads["uploads/\n(raw PDFs & MDs)"]
@@ -61,7 +61,7 @@ flowchart LR
     SSE --> LangGraph
     LangGraph --> Storage
     LangGraph --> Models
-    LangGraph -->|"X-API-Key header\nper request"| LLM
+    LangGraph -->|"resolved credential\n(SQLite default / header)"| LLM
     Routes --> Storage
 ```
 
@@ -92,20 +92,22 @@ technical-doc-rag/
 │   │   │   ├── state.py        # TypedDict state shared across nodes
 │   │   │   └── workflow.py     # LangGraph StateGraph definition
 │   │   ├── config.py           # Settings (MODEL_CACHE_DIR, DATA_DIR, …)
-│   │   ├── database.py         # aiosqlite helpers (projects, documents, messages)
+│   │   ├── crypto.py           # Fernet encryption for stored API keys
+│   │   ├── database.py         # aiosqlite helpers (projects, documents, messages, credentials)
 │   │   ├── ingest.py           # PDF/MD parsing, parent-child chunking, embedding
-│   │   ├── llm_factory.py      # Per-request ChatOpenAI from BYOK headers
+│   │   ├── llm_factory.py      # ChatOpenAI from resolved credentials/headers
 │   │   ├── main.py             # FastAPI app, all routes, SSE stream
 │   │   └── retriever.py        # ChromaDB + BM25 hybrid retriever + reranker
 │   ├── data/                   # Runtime data (bind-mounted; not in image)
-│   │   ├── app.db              # SQLite
+│   │   ├── app.db              # SQLite (incl. encrypted credentials table)
+│   │   ├── .credential_key     # Fernet key (generated if CREDENTIALS_SECRET unset)
 │   │   ├── vectordb/           # ChromaDB persist directory
 │   │   └── uploads/            # Raw uploaded files
 │   └── requirements.txt
 ├── frontend/
 │   ├── src/
 │   │   ├── components/
-│   │   │   ├── ByokSettings.vue    # BYOK key/model/endpoint settings panel
+│   │   │   ├── ByokSettings.vue    # Saved credential profiles (add/edit/default)
 │   │   │   ├── ChatArea.vue        # Streaming chat + citation rendering
 │   │   │   └── ProjectSidebar.vue  # Project list, create/delete, doc upload
 │   │   ├── services/
@@ -206,11 +208,10 @@ FastAPI serves `frontend/dist/` as a static SPA at `/`. The Docker build runs `b
 ## First-Time Setup (In-App)
 
 1. Open `http://localhost:8000`.
-2. Click **⚙ BYOK Settings** (top right).
-3. Enter your **API Key**, **Model Name** (e.g. `deepseek-chat`, `gpt-4o-mini`), and optionally a custom **Base URL** for non-OpenAI providers.
-4. Click **+ New Project** in the sidebar, give it a name.
-5. Click **Upload Documents** and upload `.pdf` or `.md` files. Wait for `indexed` status.
-6. Type a question and press **Enter** (or the send button). Citations appear below the streamed answer.
+2. In the sidebar's **LLM Credentials** panel, click **+ Add credential** and enter a profile name, your **API Key**, **Model Name** (e.g. `deepseek-chat`, `gpt-4o-mini`), and optionally a custom **Base URL** for non-OpenAI providers. The first profile becomes the default; switch with **Use**.
+3. Click **+ New Project** in the sidebar, give it a name.
+4. Click **Upload Documents** and upload `.pdf` or `.md` files. Wait for `indexed` status.
+5. Type a question and press **Enter** (or the send button). Citations appear below the streamed answer.
 
 ---
 
@@ -230,16 +231,32 @@ All endpoints are under `/api`. The SPA is served at `/`.
 | `GET` | `/api/projects/{id}/messages` | Load chat history |
 | `DELETE` | `/api/projects/{id}/messages` | Clear chat history |
 | `POST` | `/api/projects/{id}/chat/stream` | **SSE** — stream a chat response |
+| `GET` | `/api/credentials` | List saved credentials (keys masked) |
+| `POST` | `/api/credentials` | Create a credential profile |
+| `PUT` | `/api/credentials/{id}` | Update a profile (blank `api_key` keeps the stored key) |
+| `DELETE` | `/api/credentials/{id}` | Delete a profile (the next-oldest becomes default) |
+| `POST` | `/api/credentials/{id}/default` | Make a profile the default |
+| `GET` | `/api/credentials/{id}/models` | Model catalogue from the profile's base URL + stored key |
+| `POST` | `/api/credentials/models/preview` | Model catalogue for an unsaved base URL + key (`{"base_url","api_key"}`) |
 
-### BYOK Headers (required for `/chat/stream`)
+### Credential resolution for `/chat/stream`
+
+Resolution order:
+
+1. `X-API-Key` header (one-off override — wins over saved profiles)
+2. `credential_id` in the JSON body (an explicit saved profile)
+3. The **default** credential stored in SQLite
+
+Optional headers still override the saved profile's values when present:
 
 | Header | Description |
 |:--|:--|
-| `X-API-Key` | Provider API key |
 | `X-Model-Name` | Model identifier (e.g. `deepseek-chat`, `gpt-4o-mini`) |
-| `X-Base-URL` | *(optional)* Custom OpenAI-compatible base URL |
+| `X-Base-URL` | Custom OpenAI-compatible base URL |
 
-API keys are **never** written to disk, SQLite, env vars, or logs.
+### Credential storage
+
+API keys are stored in the `credentials` table of `backend/data/app.db`, encrypted with **Fernet**. The encryption key comes from the `CREDENTIALS_SECRET` env var if set; otherwise a key file is generated once at `backend/data/.credential_key` (mode `600`). Losing that file makes saved keys unreadable — re-enter them. Keys are masked (`sk-…7890`) in all API responses and are never logged.
 
 ---
 
@@ -304,3 +321,11 @@ server {
 | **Frontend** | Bun, Vite, Vue 3, TypeScript |
 | **Styling** | Tailwind CSS v3.4, Inter font, JetBrains Mono |
 | **Deployment** | Docker (single image), Docker Compose |
+
+---
+
+## Code Conventions
+
+- **Docstrings** — one line only, and only where behavior isn't obvious from the signature (contracts, security invariants, edge cases). Never restate the function name.
+- **Comments** — don't narrate what the code does; use them only for *why* (precedence rules, stale-state invalidation, circular-import workarounds).
+- **Commits** — [Conventional Commits](https://www.conventionalcommits.org/): `feat:`, `fix:`, `docs:`, `style:`, `chore:`, with an optional scope (`feat: list models from provider base URL`).
