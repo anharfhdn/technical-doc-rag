@@ -1,6 +1,9 @@
 backend/data
 backend/.venv
 backend/.cache
+backend/tests
+backend/pytest.ini
+backend/requirements-dev.txt
 frontend/node_modules
 frontend/dist
 **/__pycache__
